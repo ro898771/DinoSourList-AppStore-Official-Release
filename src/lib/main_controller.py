@@ -4266,6 +4266,8 @@ class MainWindow(QMainWindow):
         # Connect signals
         self.download_worker.progress.connect(self._on_download_progress)
         self.download_worker.finished.connect(self._on_download_finished)
+        self.download_worker.installer_started.connect(self._on_installer_started)
+        self.download_worker.installer_ended.connect(self._on_installer_ended)
         
         # Run in thread
         self.download_thread = Thread(target=self.download_worker.run)
@@ -4275,6 +4277,25 @@ class MainWindow(QMainWindow):
         """Update status with download progress"""
         self.status_label.setText(message)
     
+    def _on_installer_started(self, pid, what):
+        """Windows Installer is working for us: show the corner card whose button raises the installer's window."""
+        self._on_installer_ended()
+        try:
+            from .installer_help import InstallerHelpCard
+            self._installer_card = InstallerHelpCard(what, pid, self)
+            self._installer_card.popup()
+        except Exception as exc:                      # help must never get in the way of the installation
+            print(f"[INSTALL] help card unavailable: {exc}")
+
+    def _on_installer_ended(self):
+        card = getattr(self, "_installer_card", None)
+        if card is not None:
+            self._installer_card = None
+            try:
+                card.finish()
+            except RuntimeError:
+                pass
+
     def _on_download_finished(self, success, message):
         """Handle download completion"""
         # Hide loading GIF

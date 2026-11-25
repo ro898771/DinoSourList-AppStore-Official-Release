@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, Signal, QPointF
 from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QPen
 
 from .clickable_label import ClickableLabel
+from .icon_pixmap import IconLabel
 from .bookmark_button import BookmarkButton
 from .folder_parser import parse_software_folder_name, format_software_name, format_version, format_author, get_author_raw
 from .styles import mark_doc_pending
@@ -195,7 +196,7 @@ class SoftwareCard(QFrame):
         main_layout.addLayout(top_row)
 
         # Icon — stored as instance attribute so it can be updated after refresh
-        self.icon_label = QLabel()
+        self.icon_label = IconLabel(90)      # draws the icon at the screen's real pixel size (sharp when scaled)
         icon_label = self.icon_label   # local alias
         icon_label.setAlignment(Qt.AlignCenter)
         icon_label.setFixedSize(100, 100)
@@ -205,8 +206,7 @@ class SoftwareCard(QFrame):
 
         pixmap = self._load_icon(folder_path)
         if pixmap and not pixmap.isNull():
-            scaled = pixmap.scaled(90, 90, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            icon_label.setPixmap(scaled)
+            icon_label.set_icon(pixmap)
         else:
             icon_label.setText("📦")
             icon_label.setStyleSheet(CARD_ICON_FALLBACK_STYLE)
@@ -650,8 +650,7 @@ class SoftwareCard(QFrame):
                 largest = max(sizes, key=lambda s: s.width() * s.height())
                 pixmap = icon.pixmap(largest)
                 if pixmap and not pixmap.isNull():
-                    scaled = pixmap.scaled(90, 90, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                    self.icon_label.setPixmap(scaled)
+                    self.icon_label.set_icon(pixmap)
                     self.icon_label.setStyleSheet(CARD_ICON_STYLE)
                     return
         except Exception:

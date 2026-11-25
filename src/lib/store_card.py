@@ -14,6 +14,7 @@ from .styles import (
     get_version_label_style, DISABLED_ACTION_LABEL_STYLE,
 )
 from .clickable_label import ClickableLabel
+from .icon_pixmap import IconLabel
 from .bookmark_button import BookmarkButton
 
 
@@ -136,7 +137,7 @@ class StoreCard(QFrame):
         layout.addLayout(top_row)
         
         # Icon - Load with high quality like Page 1
-        self.icon_label = QLabel()
+        self.icon_label = IconLabel(90)      # draws the icon at the screen's real pixel size (sharp when scaled)
         icon_label = self.icon_label  # local alias for readability below
         icon_label.setAlignment(Qt.AlignCenter)
         icon_label.setFixedSize(100, 100)
@@ -155,8 +156,7 @@ class StoreCard(QFrame):
                 
                 if pixmap and not pixmap.isNull():
                     # Scale to fit within 90x90 with high quality
-                    scaled = pixmap.scaled(90, 90, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                    icon_label.setPixmap(scaled)
+                    icon_label.set_icon(pixmap)
                 else:
                     icon_label.setText("📦")
                     icon_label.setStyleSheet(CARD_ICON_FALLBACK_STYLE)
@@ -164,8 +164,7 @@ class StoreCard(QFrame):
                 # Fallback to QPixmap if no sizes available
                 pixmap = QPixmap(str(self.icon_path))
                 if pixmap and not pixmap.isNull():
-                    scaled = pixmap.scaled(90, 90, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                    icon_label.setPixmap(scaled)
+                    icon_label.set_icon(pixmap)
                 else:
                     icon_label.setText("📦")
                     icon_label.setStyleSheet(CARD_ICON_FALLBACK_STYLE)

@@ -4,6 +4,7 @@ Workers - Background worker classes for async operations
 
 import itertools
 import os
+import re
 import sys
 import shutil
 import subprocess
@@ -335,6 +336,8 @@ class DownloadInstallWorker(QObject):
     """Worker for downloading and installing software from store"""
     finished = Signal(bool, str)  # (success, message)
     progress = Signal(str)  # Progress message
+    installer_started = Signal(int, str)   # (process id, what it is doing): Windows Installer is working; the window can offer help
+    installer_ended = Signal()
 
     def __init__(self, software_name, author_name, version, file_id, software_path):
         super().__init__()
@@ -551,16 +554,15 @@ class DownloadInstallWorker(QObject):
         name = install.get('file', '')
         if install.get('auto', '').lower() != 'true' or not name.lower().endswith('.msi'):
             return None                                   # not an MSI install: nothing to uninstall first
+        self._wait_app_closed()                           # its files must not be in use while they are removed/replaced
 
         old_msi = existing_folder / name
         if old_msi.exists():
             self.progress.emit(f"Uninstalling the previous version of {self.software_name} first (Windows Installer)...")
-            try:
-                proc = subprocess.run(['msiexec', '/x', str(old_msi), '/passive', '/norestart'], timeout=900)
-            except Exception as e:
-                self.progress.emit(f"  ⚠ Could not run the uninstaller: {e}")
-                return None
-            code = proc.returncode
+            code = self._run_installer(['msiexec', '/x', str(old_msi), '/passive', '/norestart'],
+                                       f"Removing the previous version of {self.software_name}", max_wait=900)
+            if code is None:
+                return None                               # could not start / did not finish: the message is already shown
             if code in (0, 1605, 1641, 3010):             # done / was not installed / done + restart pending
                 self.progress.emit("  ✓ Previous version uninstalled" if code != 1605 else "  ✓ No previous installation found")
                 return None
@@ -581,6 +583,158 @@ class DownloadInstallWorker(QObject):
             except Exception as e:
                 self.progress.emit(f"  ⚠ winget uninstall failed: {e} - continuing anyway")
         return None
+
+    # How long each stage of an .msi installation may take before the user is told what to look at (seconds).
+    _MSI_NOTE_EVERY = 10         # "still waiting for the installer ..." message
+    _MSI_RAISE_EVERY = 4         # try again to bring the installer's window to the front
+    _MSI_MAX_WAIT = 1800         # stop waiting for an installer that has not finished after 30 minutes (it is left running)
+    _BUSY_MAX_WAIT = 300         # how long to wait for another installation that holds Windows Installer
+
+    _CLOSE_MAX_WAIT = 300        # how long to wait for the user to close the running application (seconds)
+
+    def _running_pids(self):
+        """Process ids of the application being installed, if it is running right now (found by the .exe name that
+        Flow.txt [Execution] file= names). Empty when it is not an .exe or nothing is running."""
+        exe = self._flow_section('execution').get('file', '')
+        if not exe.lower().endswith('.exe'):
+            return []
+        try:
+            out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {exe}', '/FO', 'CSV', '/NH'], capture_output=True, text=True,
+                                 timeout=15, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
+        except Exception:
+            return []
+        pids = []
+        for line in out.splitlines():
+            parts = [c.strip('"') for c in line.split('","')]
+            if len(parts) >= 2 and parts[0].strip('"').lower() == exe.lower() and parts[1].isdigit():
+                pids.append(int(parts[1]))
+        return pids
+
+    def _wait_app_closed(self):
+        """An installer cannot replace files that are in use. With the application still open, Windows Installer shows a
+        "Files in use" window (often behind other windows) and just waits - the installation looks frozen. So ask for the
+        application to be closed, and wait for that, instead of letting the installer find out."""
+        t0 = time.monotonic()
+        while self._running_pids() and time.monotonic() - t0 < self._CLOSE_MAX_WAIT:
+            self.progress.emit(f"{self.software_name} is open - close it so the installation can replace its files... "
+                               f"{int(time.monotonic() - t0)} s")
+            time.sleep(self._MSI_NOTE_EVERY / 3)
+        if self._running_pids():
+            self.progress.emit(f"  ⚠ {self.software_name} is still open - continuing anyway; the installer may ask you to close it")
+
+    def _run_installer(self, cmd, what, cwd=None, max_wait=None):
+        """Run one msiexec and wait for it - never silently. The window is told (installer_started) so it can show a card
+        with a "Show installer window" button; meanwhile the installer's window is raised, and the status bar says how long
+        it has been and where to look. Returns the exit code, or None if it could not start or did not finish in time."""
+        from . import msi_tools
+        max_wait = max_wait or self._MSI_MAX_WAIT
+        try:
+            try:
+                import ctypes
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)      # let the installer take the foreground
+            except Exception:
+                pass
+            proc = subprocess.Popen(cmd, cwd=cwd)
+        except Exception as e:
+            self.progress.emit(f"  ⚠ Failed to start the installer: {e}")
+            return None
+        self.installer_started.emit(proc.pid, what)
+        try:
+            t0 = time.monotonic()
+            last_note = last_raise = 0.0
+            shown = False
+            while proc.poll() is None:
+                time.sleep(0.25)
+                elapsed = time.monotonic() - t0
+                if elapsed - last_raise >= self._MSI_RAISE_EVERY or (not shown and elapsed - last_raise >= 1.0):
+                    last_raise = elapsed
+                    if msi_tools.bring_installer_forward(proc.pid):
+                        shown = True
+                if elapsed - last_note >= self._MSI_NOTE_EVERY:
+                    last_note = elapsed
+                    hint = ("answer the installer window" if shown else
+                            "its window may be behind other windows - use Show installer window, or check the taskbar for a "
+                            "permission (UAC) prompt")
+                    self.progress.emit(f"{what}... {int(elapsed)} s - {hint}")
+                if elapsed > max_wait:
+                    self.progress.emit(f"  ⚠ {what} has not finished after {int(elapsed // 60)} minutes - "
+                                       f"it is still open, so complete or close it yourself.")
+                    return None
+            return proc.returncode
+        finally:
+            self.installer_ended.emit()
+
+    def _wait_installer_free(self):
+        """Windows Installer runs one installation at a time. If another one (Windows Update, Office, a previous setup that
+        is still going ...) holds it, a new one just sits there with no window - so say so, and wait for it."""
+        from . import msi_tools
+        t0 = time.monotonic()
+        while msi_tools.installer_busy() and time.monotonic() - t0 < self._BUSY_MAX_WAIT:
+            self.progress.emit(f"Another installation is running (Windows Installer is busy) - waiting for it to finish... "
+                               f"{int(time.monotonic() - t0)} s")
+            time.sleep(self._MSI_NOTE_EVERY / 2)
+
+    def _ensure_not_installed(self, msi_file):
+        """The .msi of this application keeps the SAME ProductCode for every version. If a copy is still registered as installed
+        (its old folder is gone, an earlier uninstall could not find its .msi, it was installed by hand ...), Windows does not
+        install: it opens a Repair/Remove screen, or says a newer version exists, and waits for a click - that is the "loads
+        for a very long time and does not move on". So remove whatever is registered, by product code (no .msi needed).
+        Returns None to go on, or a message when the user cancelled the removal."""
+        from . import msi_tools
+        props = msi_tools.read_properties(msi_file)
+        codes = msi_tools.installed_product_codes(props.get("ProductCode", ""), props.get("UpgradeCode", ""))
+        name = props.get("ProductName") or self.software_name
+        for code in codes:
+            self._wait_installer_free()
+            self.progress.emit(f"An earlier copy of {name} is still installed - removing it first (Windows Installer)...")
+            result = self._run_installer(['msiexec', '/x', code, '/passive', '/norestart'],
+                                         f"Removing the earlier copy of {name}", max_wait=900)
+            if result is None:
+                continue                                  # could not start / did not finish: the message is already shown
+            if result in (0, 1605, 1641, 3010):
+                self.progress.emit("  ✓ Earlier copy removed")
+            elif result == 1602:
+                return "Installation cancelled: the earlier copy was not removed."
+            else:
+                self.progress.emit(f"  ⚠ Removing the earlier copy finished with code {result} - continuing anyway")
+        return None
+
+    def _run_msi(self, install_file):
+        """Install an .msi and WAIT for it, but never silently: the user is told what the installer needs and where its window is.
+
+        No black console window (an .msi has nothing to show there). msiexec's own wizard is the only window; it is raised
+        in case it opened behind the launcher, a log of the whole installation goes to Log_data/ for support, and every 10 s
+        the status bar says how long it has been and what to look for."""
+        name = self.software_name
+        self._wait_app_closed()                           # it may have been opened again since the earlier step
+        stop = self._ensure_not_installed(install_file)
+        if stop:
+            self.progress.emit(f"  ⚠ {stop}")
+            return
+        self._wait_installer_free()
+
+        log = None
+        log_dir = self.software_path.parent / "Log_data"
+        try:
+            log_dir.mkdir(exist_ok=True)
+            log = log_dir / f"msi_{re.sub(r'[^A-Za-z0-9_.-]+', '_', name)}.log"
+            cmd = ['msiexec', '/i', str(install_file), '/norestart', '/l*v', str(log)]
+        except OSError:
+            cmd = ['msiexec', '/i', str(install_file), '/norestart']
+        self.progress.emit(f"Opening the {name} installer... complete its steps in the Setup window.")
+        code = self._run_installer(cmd, f"Installing {name}", cwd=str(install_file.parent), max_wait=self._MSI_MAX_WAIT)
+        if code is None:
+            return                                        # could not start / did not finish: the message is already shown
+        if code in (0, 1641, 3010):
+            note = " (a restart is needed to finish)" if code in (1641, 3010) else ""
+            self.progress.emit(f"  ✓ Installation of {name} completed successfully{note}")
+        elif code == 1602:
+            self.progress.emit(f"  ⚠ The {name} installation was cancelled")
+        elif code == 1618:
+            self.progress.emit(f"  ⚠ Another installation was running - the {name} installer could not start. Try again in a moment.")
+        else:
+            where = f" (details: Log_data/{log.name})" if log else ""
+            self.progress.emit(f"  ⚠ Installation of {name} exited with code {code}{where}")
 
     def _run_installation(self, target_folder):
         """Run the installation script defined in Flow.txt [Installation] if Auto=True.
@@ -606,6 +760,10 @@ class DownloadInstallWorker(QObject):
             self.progress.emit(
                 f"  ⚠ Installation file '{install_filename}' not found in {target_folder.name} — skipping"
             )
+            return
+
+        if install_file.suffix.lower() == ".msi":
+            self._run_msi(install_file)            # its own, careful path: see _run_msi
             return
 
         self.progress.emit(
