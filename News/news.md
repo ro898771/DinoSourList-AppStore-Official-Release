@@ -1,5 +1,6 @@
 ## 🎉 Official Released {{APP_VERSION}}
 
+- Bug Fix on MSI installation and BoxLink black window (terminal) spamming
 - Speed up Refresh processing
 - Improve User experience on Software Update Method
 - Bug Fix on Individual Refresh

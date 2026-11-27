@@ -157,7 +157,8 @@ class BoxLinkAPI:
                 text=True,
                 timeout=timeout,
                 encoding='utf-8',
-                errors='replace'  # Replace invalid characters
+                errors='replace',  # Replace invalid characters
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),   # BoxFast is a console program: no black window
             )
             
             success = result.returncode == 0

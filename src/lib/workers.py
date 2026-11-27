@@ -577,7 +577,7 @@ class DownloadInstallWorker(QObject):
             self.progress.emit(f"Uninstalling the previous version of {self.software_name} first (winget)...")
             try:
                 proc = subprocess.run(['winget', 'uninstall', idname, '--silent', '--accept-source-agreements'],
-                                      capture_output=True, text=True, timeout=300)
+                                      capture_output=True, text=True, timeout=300, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 self.progress.emit("  ✓ Previous version uninstalled" if proc.returncode == 0
                                    else f"  ⚠ winget uninstall exited with code {proc.returncode} - continuing anyway")
             except Exception as e:
@@ -1044,7 +1044,7 @@ class DeleteWorker(QObject):
         try:
             proc = subprocess.run(
                 ["winget", "uninstall", idname, "--silent", "--accept-source-agreements"],
-                capture_output=True, text=True, timeout=180,
+                capture_output=True, text=True, timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
             if proc.returncode == 0:
                 self.progress.emit(f"  ✓ winget uninstall '{idname}' completed")
@@ -1091,6 +1091,7 @@ class DeleteWorker(QObject):
                 ["cmd", "/c", "rd", "/s", "/q", str(target)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
             time.sleep(0.5)
 

@@ -5018,19 +5018,10 @@ class MainWindow(QMainWindow):
     
     def closeEvent(self, event):
         """Handle window close event"""
-        msg_box = QMessageBox(self)
-        msg_box.setWindowTitle('Exit Application')
-        msg_box.setText('Are you sure you want to exit?')
-        msg_box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        msg_box.setDefaultButton(QMessageBox.No)
-        msg_box.setIcon(QMessageBox.Question)
-        
-        # Set black text color for the message box
-        msg_box.setStyleSheet(EXIT_DIALOG_STYLE)
-        
-        reply = msg_box.exec()
-        
-        if reply == QMessageBox.Yes:
+        from .exit_dialog import ExitDialog
+        reply = ExitDialog(self).exec()
+
+        if reply == QDialog.Accepted:
             # The exit telemetry is an HTTP call (up to 5 s): the window must disappear NOW, not after it. A non-daemon
             # thread lets the process finish the upload invisibly instead of cutting it off.
             self.hide()

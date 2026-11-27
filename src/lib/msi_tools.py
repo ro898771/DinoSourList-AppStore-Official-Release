@@ -113,27 +113,59 @@ def installer_busy() -> bool:
         return False
 
 
+def force_foreground(hwnd: int) -> bool:
+    """Put a window in front of the others even when Windows would rather keep another program's window on top.
+    Windows only lets the program that last received input take the foreground, so a plain SetForegroundWindow is often
+    refused. The usual ways round that are tried in turn: the plain call; a synthetic Alt key press (which counts as input);
+    attaching to the input queue of the window that is in front. True if the window is in front afterwards."""
+    if not _WIN:
+        return False
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    h = wintypes.HWND(hwnd)
+    if user32.IsIconic(h):
+        user32.ShowWindow(h, 9)                           # SW_RESTORE
+    user32.BringWindowToTop(h)
+    if user32.SetForegroundWindow(h) and user32.GetForegroundWindow() == hwnd:
+        return True
+    user32.keybd_event(0x12, 0, 0, 0)                     # Alt down ...
+    user32.keybd_event(0x12, 0, 2, 0)                     # ... and up: Windows now treats this program as having had input
+    user32.SetForegroundWindow(h)
+    if user32.GetForegroundWindow() == hwnd:
+        return True
+    front = user32.GetForegroundWindow()
+    front_thread = user32.GetWindowThreadProcessId(front, None) if front else 0
+    mine = kernel32.GetCurrentThreadId()
+    if front_thread and front_thread != mine:
+        user32.AttachThreadInput(mine, front_thread, True)
+        try:
+            user32.BringWindowToTop(h)
+            user32.SetForegroundWindow(h)
+        finally:
+            user32.AttachThreadInput(mine, front_thread, False)
+    return user32.GetForegroundWindow() == hwnd
+
+
 def bring_installer_forward(pid: int) -> bool:
-    """Raise the window of the installer that was started with *pid* (or something it started). It often opens BEHIND the
-    launcher or other windows; if Windows refuses to raise it, its taskbar button is flashed instead. True if a window was found."""
+    """Raise the window of the installer that was started with *pid* (or something it started), and a UAC prompt that opened
+    behind. It often opens BEHIND the launcher or other windows. If it still cannot be raised its taskbar button is flashed.
+    True if a window was found."""
     if not _WIN or not pid:
         return False
     try:
         from .launch_feedback import process_tree, visible_windows
         family = process_tree(pid)
         user32 = ctypes.windll.user32
+        found = False
         for w in visible_windows():
             uac = w["cls"] == "Credential Dialog Xaml Host" or w["title"] == "User Account Control"
             if w["pid"] in family or uac:
-                hwnd = wintypes.HWND(w["hwnd"])
-                user32.ShowWindow(hwnd, 9)                # SW_RESTORE
-                if not user32.SetForegroundWindow(hwnd):
+                found = True
+                if not force_foreground(w["hwnd"]):
                     class FLASHWINFO(ctypes.Structure):
                         _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
                                     ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
-                    info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 0x0000000F, 5, 0)    # FLASHW_ALL | TIMERNOFG
+                    info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), wintypes.HWND(w["hwnd"]), 0x0000000F, 5, 0)    # FLASHW_ALL | TIMERNOFG
                     user32.FlashWindowEx(ctypes.byref(info))
-                return True
+        return found
     except Exception:
-        pass
-    return False
+        return False
