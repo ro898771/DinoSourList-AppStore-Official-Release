@@ -120,6 +120,9 @@ def _explain(status: int) -> str:
         return "GitHub rejected the token (401). It is wrong or expired - create a new read-only token."
     if status == 403:
         return "GitHub refused the request (403): rate limit reached or the token lacks permission."
+    if status == 429:
+        return ("GitHub is throttling requests from this network (429) - many PCs share one company address. "
+                "It usually clears within minutes; a read-only token in config-record/update.json avoids it.")
     return f"GitHub answered HTTP {status}."
 
 
@@ -169,14 +172,48 @@ def save_local_sha(sha: str) -> None:
     (APP_ROOT / VERSION_FILE).write_text(sha, encoding="utf-8")
 
 
+def _feed_commits(count: int, timeout: float) -> Optional[List[Commit]]:
+    """The same commits from the repository's public web feed (github.com/<repo>/commits/<branch>.atom). That is not part of the
+    API's rate limit, so it still answers when the API says 429 - the company network shares one address and GitHub throttles it.
+    Public repositories only (a private one needs the API and a token). None if it cannot be read."""
+    try:
+        import xml.etree.ElementTree as ET
+        resp = requests.get(f"https://github.com/{repo()}/commits/{branch()}.atom", headers=_headers(), timeout=timeout)
+        if not resp.ok:
+            return None
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        commits = []
+        for entry in ET.fromstring(resp.content).findall("a:entry", ns)[:count]:
+            sha = (entry.findtext("a:id", "", ns) or "").rsplit("/", 1)[-1]
+            if len(sha) == 40:
+                commits.append(Commit(sha, entry.findtext("a:title", "", ns) or "", entry.findtext("a:updated", "", ns) or ""))
+        return commits or None
+    except Exception:
+        return None
+
+
 def fetch_latest_sha(timeout: float = 5) -> Optional[str]:
+    global _last_error
     data = _get_json(f"https://api.github.com/repos/{repo()}/commits/{branch()}", timeout)
-    return data.get("sha") if isinstance(data, dict) else None
+    if isinstance(data, dict):
+        return data.get("sha")
+    if not _token():                                   # API refused/throttled: try the public web feed
+        feed = _feed_commits(1, timeout)
+        if feed:
+            _last_error = ""
+            return feed[0].sha
+    return None
 
 
 def fetch_recent_commits(count: int = 3, timeout: float = 3) -> Optional[List[Commit]]:
+    global _last_error
     data = _get_json(f"https://api.github.com/repos/{repo()}/commits?sha={branch()}&per_page={count}", timeout)
     if not isinstance(data, list):
+        if not _token():
+            feed = _feed_commits(count, max(timeout, 5))
+            if feed:
+                _last_error = ""
+                return feed
         return None
     return [Commit(e.get("sha", ""), e.get("commit", {}).get("message", ""),
                    e.get("commit", {}).get("author", {}).get("date", "")) for e in data]
@@ -213,7 +250,11 @@ def download_zip(sha: str, dest: Path, progress: Optional[ProgressFn] = None) ->
     """Streams the repository zip for *sha* (any commit works). The API zipball endpoint works for public AND private
     repositories (github.com/archive does not accept a token)."""
     url = f"https://api.github.com/repos/{repo()}/zipball/{sha}"
-    with requests.get(url, headers=_headers(), stream=True, timeout=30) as resp:
+    resp = requests.get(url, headers=_headers(), stream=True, timeout=30)
+    if resp.status_code in (403, 429) and not _token():   # API throttled: the same zip from the public download host
+        resp.close()
+        resp = requests.get(f"https://codeload.github.com/{repo()}/zip/{sha}", stream=True, timeout=30)
+    with resp:
         if not resp.ok:
             raise RuntimeError(_explain(resp.status_code))
         total = int(resp.headers.get("Content-Length") or 0)
