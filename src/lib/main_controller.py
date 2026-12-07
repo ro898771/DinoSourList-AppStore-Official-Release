@@ -4221,31 +4221,24 @@ class MainWindow(QMainWindow):
 
     def _start_download(self, software_name, author_name, version, file_id, from_page1=False, is_update=False):
         """Common download logic for both Page 1 (Update) and Page 2 (Store) downloads"""
-        # Confirm download with appropriate message
-        msg_box = QMessageBox(self)
-        
+        # Confirm download with appropriate message (same card style as the Exit question)
+        from .exit_dialog import ExitDialog
         if from_page1 and is_update:
-            msg_box.setWindowTitle("Confirm Download")
-            msg_box.setText(f"Download and install {software_name} version {version}?\n\n"
-                           f"This will download the selected version from Box and install it.\n\n"
-                           f"Existing files will be overwritten (shortcuts and virtual environments will be preserved).")
+            dialog = ExitDialog(self, kind="update", title="Update Software", confirm_text="Yes, Update",
+                                message=f"Download and install {software_name} version {version}? The selected version is "
+                                        f"downloaded from Box and installed. Existing files are overwritten (shortcuts and "
+                                        f"virtual environments are kept).")
         elif from_page1 and not is_update:
-            msg_box.setWindowTitle("Confirm Download")
-            msg_box.setText(f"Download and reinstall {software_name} {version}?\n\n"
-                           f"This will download the selected version from Box and reinstall it.\n\n"
-                           f"Existing files will be overwritten (shortcuts and virtual environments will be preserved).")
+            dialog = ExitDialog(self, kind="reinstall", title="Reinstall Software", confirm_text="Yes, Reinstall",
+                                message=f"Download and reinstall {software_name} {version}? The selected version is "
+                                        f"downloaded from Box and installed again. Existing files are overwritten (shortcuts "
+                                        f"and virtual environments are kept).")
         else:
-            msg_box.setWindowTitle("Confirm Download")
-            msg_box.setText(f"Download and install {software_name} {version}?\n\n"
-                           f"This will download the software from Box and install it to Software_Downloaded folder.\n\n"
-                           f"If already installed, files will be overwritten.")
-        
-        msg_box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        msg_box.setDefaultButton(QMessageBox.No)
-        msg_box.setStyleSheet(MESSAGE_BOX_STYLE)
-        reply = msg_box.exec()
-        
-        if reply != QMessageBox.Yes:
+            dialog = ExitDialog(self, kind="download", title="Download Software", confirm_text="Yes, Download",
+                                message=f"Download and install {software_name} {version}? It is downloaded from Box into the "
+                                        f"Software_Downloaded folder. If it is already installed, its files are overwritten.")
+
+        if dialog.exec() != QDialog.Accepted:
             return
         
         # Start download in background thread
