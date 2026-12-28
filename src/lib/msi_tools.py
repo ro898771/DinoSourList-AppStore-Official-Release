@@ -33,6 +33,7 @@ if _WIN:
     _msi.MsiQueryProductStateW.argtypes = [wintypes.LPCWSTR]
     _msi.MsiQueryProductStateW.restype = ctypes.c_int
     _msi.MsiEnumRelatedProductsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPWSTR]
+    _msi.MsiGetProductInfoW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
 
 
 def read_properties(msi_path, names=("ProductCode", "UpgradeCode", "ProductName", "ProductVersion")) -> Dict[str, str]:
@@ -92,6 +93,37 @@ def installed_product_codes(product_code: str = "", upgrade_code: str = "") -> L
     except Exception:
         pass
     return found
+
+
+def _product_info(code: str, prop: str) -> str:
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        return buf.value if _msi.MsiGetProductInfoW(code, prop, buf, ctypes.byref(size)) == ERROR_SUCCESS else ""
+    except Exception:
+        return ""
+
+
+def stage_removal_package(code: str, dest_dir: Path) -> Optional[Path]:
+    """Windows needs the installed product's own .msi to uninstall it. It remembers where that came from (the folder the
+    developer built it in ...); when that folder is gone or now holds a different build, Windows asks "the feature you are
+    trying to use is on a network resource that is unavailable ... Use source" and the app waits for a click that never comes
+    (Error 1706). Windows also keeps its own copy of every package it installed (C:\\Windows\\Installer\\xxxx.msi): copy that one
+    next to nothing else, under the name Windows expects, so `msiexec /x <this file>` has a valid source. None if unavailable."""
+    if not _WIN:
+        return None
+    local = _product_info(code, "LocalPackage")
+    if not local or not Path(local).is_file():
+        return None
+    name = _product_info(code, "PackageName") or "package.msi"
+    try:
+        import shutil
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target = dest_dir / name
+        shutil.copyfile(local, target)
+        return target
+    except OSError:
+        return None
 
 
 def installer_busy() -> bool:

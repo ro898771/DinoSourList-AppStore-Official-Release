@@ -4318,6 +4318,7 @@ class MainWindow(QMainWindow):
             # still needs the user to run an installer, or is ready to use
             # as-is (e.g. a portable .exe/.cmd) once it's pulled from Box.
             auto_install, _ = self.download_worker._get_installation_info()
+            auto_install = auto_install and not getattr(self.download_worker, "install_skipped", False)
             next_step = (
                 "The installer already ran automatically as part of this download."
                 if auto_install else

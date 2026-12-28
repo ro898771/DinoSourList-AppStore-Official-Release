@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import shutil
+import tempfile
 import subprocess
 import zipfile
 import time
@@ -346,6 +347,7 @@ class DownloadInstallWorker(QObject):
         self.version = version
         self.file_id = file_id
         self.software_path = Path(software_path)
+        self.install_skipped = False   # True when Flow.txt names an .msi that this version does not ship (plain .exe)
 
     def _get_execution_file(self, target_folder):
         """Return the execution target Path for the shortcut.
@@ -552,12 +554,22 @@ class DownloadInstallWorker(QObject):
         """
         install = self._flow_section('installation')
         name = install.get('file', '')
-        if install.get('auto', '').lower() != 'true' or not name.lower().endswith('.msi'):
-            return None                                   # not an MSI install: nothing to uninstall first
+        flow_wants_msi = install.get('auto', '').lower() == 'true' and name.lower().endswith('.msi')
+
+        # The OLD folder decides, not the new Flow.txt: an update may drop the .msi (the new version ships a plain .exe) and
+        # Flow.txt may then no longer mention it, yet the previous version is still registered in Windows and must go first.
+        old_msi = existing_folder / name if flow_wants_msi else None
+        if old_msi is None or not old_msi.exists():
+            try:
+                found = sorted(existing_folder.glob("*.msi"))
+            except OSError:
+                found = []
+            old_msi = found[0] if found else old_msi
+        if not flow_wants_msi and not (old_msi and old_msi.exists()):
+            return None                                   # not an MSI install (before or now): nothing to uninstall first
         self._wait_app_closed()                           # its files must not be in use while they are removed/replaced
 
-        old_msi = existing_folder / name
-        if old_msi.exists():
+        if old_msi and old_msi.exists():
             self.progress.emit(f"Uninstalling the previous version of {self.software_name} first (Windows Installer)...")
             code = self._run_installer(['msiexec', '/x', str(old_msi), '/passive', '/norestart'],
                                        f"Removing the previous version of {self.software_name}", max_wait=900)
@@ -687,14 +699,25 @@ class DownloadInstallWorker(QObject):
         for code in codes:
             self._wait_installer_free()
             self.progress.emit(f"An earlier copy of {name} is still installed - removing it first (Windows Installer)...")
-            result = self._run_installer(['msiexec', '/x', code, '/passive', '/norestart'],
-                                         f"Removing the earlier copy of {name}", max_wait=900)
+            # Remove it with Windows' own cached copy of ITS package (a valid source), not by bare product code: by code Windows
+            # looks for the folder it was installed from, and if that is gone it opens a "Use source" box and waits forever.
+            staged_dir = Path(tempfile.mkdtemp(prefix="msi_remove_"))
+            staged = msi_tools.stage_removal_package(code, staged_dir)
+            try:
+                result = self._run_installer(['msiexec', '/x', str(staged) if staged else code, '/passive', '/norestart'],
+                                             f"Removing the earlier copy of {name}", max_wait=900)
+            finally:
+                shutil.rmtree(staged_dir, ignore_errors=True)
             if result is None:
                 continue                                  # could not start / did not finish: the message is already shown
             if result in (0, 1605, 1641, 3010):
                 self.progress.emit("  ✓ Earlier copy removed")
             elif result == 1602:
                 return "Installation cancelled: the earlier copy was not removed."
+            elif result in (1706, 1612):
+                return (f"The earlier copy of {name} is registered in Windows but its installation package can no longer be found "
+                        f"(error {result}), so it cannot be removed - and installing over it would fail. Run Microsoft's "
+                        f"'Program Install and Uninstall' troubleshooter to remove '{name}', then try again.")
             else:
                 self.progress.emit(f"  ⚠ Removing the earlier copy finished with code {result} - continuing anyway")
         return None
@@ -755,6 +778,15 @@ class DownloadInstallWorker(QObject):
             return
 
         install_file = target_folder / install_filename
+
+        if install_file.suffix.lower() == ".msi" and not install_file.exists():
+            # This version ships no .msi (plain .exe + its config/dll files): nothing to install, it is used as-is and is
+            # launched through [Execution] file=. The previous .msi version was already uninstalled in _uninstall_previous.
+            self.install_skipped = True
+            self.progress.emit(
+                f"  ℹ No .msi in {target_folder.name} - this version runs as a plain .exe, no installation needed"
+            )
+            return
 
         if not install_file.exists():
             self.progress.emit(
