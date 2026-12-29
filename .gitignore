@@ -223,3 +223,6 @@ config-record/dev_profile.json
 config-record/dev_activity.json
 config-record/update.json
 config-record/console_setting.json
+
+# Box API source stays local only - the app uses the compiled output in BoxLink-API/
+BoxFast/
