@@ -226,3 +226,6 @@ config-record/console_setting.json
 
 # Box API source stays local only - the app uses the compiled output in BoxLink-API/
 BoxFast/
+
+# Compiled Box API helper stays local only - not published in this repo
+BoxLink-API/
